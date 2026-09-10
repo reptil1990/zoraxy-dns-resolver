@@ -151,6 +151,37 @@ func TestRecordSetWildcardPrefersMostSpecific(t *testing.T) {
 	}
 }
 
+func TestRecordSetWildcardStopsAtCloserName(t *testing.T) {
+	rs := buildSet(t,
+		Record{Host: "*.intern.example.com", IP: "192.168.1.10"},
+		Record{Host: "nas.intern.example.com", IP: "192.168.1.20"},
+		Record{Host: "api.cluster.intern.example.com", IP: "192.168.1.30"},
+		Record{Host: "*.apps.cluster.intern.example.com", IP: "192.168.1.31"},
+		Record{Type: "SRV", Host: "_ldap._tcp.dir.intern.example.com", Port: 389, Target: "dc.intern.example.com"},
+	)
+	for _, tc := range []struct{ name, want string }{
+		{"foo.intern.example.com", "192.168.1.10"},
+		{"a.b.intern.example.com", "192.168.1.10"}, // nothing closer exists, so the wildcard spans labels
+		{"route.apps.cluster.intern.example.com", "192.168.1.31"},
+		{"nas.intern.example.com", "192.168.1.20"},
+	} {
+		addrs, ok := rs.lookupHost(tc.name)
+		if !ok || len(addrs.v4) != 1 || addrs.v4[0].String() != tc.want {
+			t.Fatalf("%s resolved to %+v (ok=%v), want %s", tc.name, addrs, ok, tc.want)
+		}
+	}
+	for _, name := range []string{
+		"quay.io.cluster.intern.example.com", // search-list expansion under a sub-domain that has records
+		"cluster.intern.example.com",         // the empty non-terminal itself
+		"x.nas.intern.example.com",           // below an exact host
+		"foo.dir.intern.example.com",         // below an SRV owner's ancestor
+	} {
+		if addrs, ok := rs.lookupHost(name); ok {
+			t.Fatalf("%s resolved to %+v, want no local answer (closer name blocks the wildcard)", name, addrs)
+		}
+	}
+}
+
 func TestRecordBuilderHasHost(t *testing.T) {
 	b := newRecordBuilder()
 	if err := b.add(Record{Host: "nas.example.com", IP: "192.168.1.20"}); err != nil {

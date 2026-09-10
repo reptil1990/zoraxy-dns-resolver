@@ -20,7 +20,7 @@ to Zoraxy.
 - Split-horizon resolution over UDP and TCP
 - **Auto-sync**: internal records are pulled from Zoraxy's HTTP reverse proxy rules and resolved
   to a configurable Zoraxy LAN IP — no double bookkeeping
-- Static **A**, **AAAA**, **PTR** and **SRV** records, including wildcards (`*.intern.example.com`)
+- Static **A**, **AAAA**, **PTR** and **SRV** records, including wildcards (`*.intern.example.com`). Wildcards follow the DNS closest-encloser rule: a sub-domain that has records of its own is never swallowed by a wildcard above it, so search-list expansions such as `quay.io.cluster.example.com` fall through to the upstream resolver instead of answering with the wildcard address
   for the address types
 - Forwards all other queries to configurable upstream resolvers (e.g. AdGuard)
 - In-memory response cache honoring record TTLs

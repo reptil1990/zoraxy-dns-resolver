@@ -204,6 +204,7 @@ func validateRecords(recs []Record) error {
 type recordBuilder struct {
 	exact    map[string]*hostAddrs
 	wildcard map[string]*hostAddrs // keyed by the suffix behind "*."
+	names    map[string]struct{}   // owner names plus their ancestors
 	ptr      map[string][]string
 	srv      map[string][]srvTarget
 	count    int
@@ -213,8 +214,25 @@ func newRecordBuilder() *recordBuilder {
 	return &recordBuilder{
 		exact:    map[string]*hostAddrs{},
 		wildcard: map[string]*hostAddrs{},
+		names:    map[string]struct{}{},
 		ptr:      map[string][]string{},
 		srv:      map[string][]srvTarget{},
+	}
+}
+
+// noteName records an owner name and every ancestor above it, so a lookup can
+// tell an empty non-terminal (a name that exists only because records live
+// below it) from a name that does not exist at all. For a wildcard the owner
+// is the domain behind "*.".
+func (b *recordBuilder) noteName(name string) {
+	name = strings.TrimPrefix(name, "*.")
+	for name != "" {
+		b.names[name] = struct{}{}
+		i := strings.IndexByte(name, '.')
+		if i < 0 {
+			return
+		}
+		name = name[i+1:]
 	}
 }
 
@@ -252,6 +270,7 @@ func (b *recordBuilder) add(rec Record) error {
 	if err != nil {
 		return err
 	}
+	b.noteName(p.name)
 	switch p.kind {
 	case dns.TypeA, dns.TypeAAAA:
 		if b.addrsFor(p.name).add(p.ip) {
@@ -278,18 +297,9 @@ func (b *recordBuilder) add(rec Record) error {
 }
 
 func (b *recordBuilder) build() *recordSet {
-	rs := &recordSet{exact: b.exact, ptr: b.ptr, srv: b.srv, count: b.count}
-	for suffix, addrs := range b.wildcard {
-		rs.wildcard = append(rs.wildcard, wildcardRecord{suffix: suffix, addrs: addrs})
-	}
-	// Most specific wildcard first, so *.a.example.com beats *.example.com.
-	sort.Slice(rs.wildcard, func(i, j int) bool {
-		li, lj := len(rs.wildcard[i].suffix), len(rs.wildcard[j].suffix)
-		if li != lj {
-			return li > lj
-		}
-		return rs.wildcard[i].suffix < rs.wildcard[j].suffix
-	})
+	// Wildcards need no ordering: lookupHost walks the query name upwards and
+	// so meets the most specific one first.
+	rs := &recordSet{exact: b.exact, wildcard: b.wildcard, names: b.names, ptr: b.ptr, srv: b.srv, count: b.count}
 	for _, targets := range rs.srv {
 		sort.Slice(targets, func(i, j int) bool {
 			if targets[i].priority != targets[j].priority {

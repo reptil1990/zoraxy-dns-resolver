@@ -17,29 +17,42 @@ import (
 // recordSet is an immutable snapshot of the internal DNS records.
 type recordSet struct {
 	exact    map[string]*hostAddrs
-	wildcard []wildcardRecord       // matched as suffix of the query name
+	wildcard map[string]*hostAddrs  // keyed by the suffix behind "*."
+	names    map[string]struct{}    // every owner name and all of its ancestors
 	ptr      map[string][]string    // reverse name -> pointed-to names
 	srv      map[string][]srvTarget // service name -> targets
 	count    int                    // total records, for the UI
 }
 
-type wildcardRecord struct {
-	suffix string // e.g. "example.com" for a "*.example.com" rule
-	addrs  *hostAddrs
-}
-
-// lookupHost returns the addresses of an internal name, falling back to the
-// most specific matching wildcard.
+// lookupHost returns the addresses of an internal name. Wildcards follow the
+// DNS rule (RFC 4592): only the wildcard at the closest encloser — the longest
+// existing ancestor of the query name — may answer. A closer name that exists
+// without a wildcard, such as a sub-domain that has records of its own, blocks
+// the wildcards above it, the same way a zone cut does in BIND. Without this a
+// client with a search list (Kubernetes pods use ndots:5) would have
+// quay.io.cluster.example.com swallowed by *.example.com.
 func (rs *recordSet) lookupHost(name string) (*hostAddrs, bool) {
 	if addrs, ok := rs.exact[name]; ok {
 		return addrs, true
 	}
-	for _, w := range rs.wildcard {
-		if strings.HasSuffix(name, "."+w.suffix) {
-			return w.addrs, true
+	if _, exists := rs.names[name]; exists {
+		// An empty non-terminal is a real name, not a wildcard match.
+		return nil, false
+	}
+	rest := name
+	for {
+		i := strings.IndexByte(rest, '.')
+		if i < 0 {
+			return nil, false
+		}
+		rest = rest[i+1:]
+		if addrs, ok := rs.wildcard[rest]; ok {
+			return addrs, true
+		}
+		if _, exists := rs.names[rest]; exists {
+			return nil, false
 		}
 	}
-	return nil, false
 }
 
 func (rs *recordSet) lookupPTR(name string) ([]string, bool) {

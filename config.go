@@ -10,7 +10,8 @@ import (
 // Record is a static internal DNS entry. Type selects the record kind:
 //
 //   - "" (or "A"/"AAAA"): Host resolves to IP; wildcards like *.example.com
-//     are matched as a suffix of the query name
+//     answer any name below them that has no closer record of its own
+//     (the RFC 4592 closest-encloser rule, as in BIND)
 //   - "PTR": Host is an IP address (or reverse name) that points to Target
 //   - "SRV": Host is a service name such as _ldap._tcp.example.com with the
 //     usual priority/weight/port/target data
