@@ -16,25 +16,40 @@ import (
 
 // recordSet is an immutable snapshot of the internal DNS records.
 type recordSet struct {
-	exact    map[string]net.IP
-	wildcard []wildcardRecord // matched as suffix of the query name
+	exact    map[string]*hostAddrs
+	wildcard []wildcardRecord       // matched as suffix of the query name
+	ptr      map[string][]string    // reverse name -> pointed-to names
+	srv      map[string][]srvTarget // service name -> targets
+	count    int                    // total records, for the UI
 }
 
 type wildcardRecord struct {
 	suffix string // e.g. "example.com" for a "*.example.com" rule
-	ip     net.IP
+	addrs  *hostAddrs
 }
 
-func (rs *recordSet) lookup(name string) (net.IP, bool) {
-	if ip, ok := rs.exact[name]; ok {
-		return ip, true
+// lookupHost returns the addresses of an internal name, falling back to the
+// most specific matching wildcard.
+func (rs *recordSet) lookupHost(name string) (*hostAddrs, bool) {
+	if addrs, ok := rs.exact[name]; ok {
+		return addrs, true
 	}
 	for _, w := range rs.wildcard {
 		if strings.HasSuffix(name, "."+w.suffix) {
-			return w.ip, true
+			return w.addrs, true
 		}
 	}
 	return nil, false
+}
+
+func (rs *recordSet) lookupPTR(name string) ([]string, bool) {
+	targets, ok := rs.ptr[name]
+	return targets, ok
+}
+
+func (rs *recordSet) lookupSRV(name string) ([]srvTarget, bool) {
+	targets, ok := rs.srv[name]
+	return targets, ok
 }
 
 // syncStatus is the last auto-sync result, surfaced in the UI for diagnostics.
@@ -80,16 +95,16 @@ type records struct {
 
 func newRecords(cfg *configStore, zoraxy *zoraxyClient) *records {
 	r := &records{cfg: cfg, zoraxy: zoraxy}
-	r.set.Store(&recordSet{exact: map[string]net.IP{}})
+	r.set.Store(newRecordBuilder().build())
 	r.status.Store(&syncStatus{})
 	r.hosts.Store(&[]syncedHost{})
 	return r
 }
 
-func (r *records) lookup(name string) (net.IP, bool) { return r.set.Load().lookup(name) }
-func (r *records) size() int64                        { return r.count.Load() }
-func (r *records) syncStatus() *syncStatus            { return r.status.Load() }
-func (r *records) syncedHosts() []syncedHost          { return *r.hosts.Load() }
+func (r *records) snapshot() *recordSet      { return r.set.Load() }
+func (r *records) size() int64               { return r.count.Load() }
+func (r *records) syncStatus() *syncStatus   { return r.status.Load() }
+func (r *records) syncedHosts() []syncedHost { return *r.hosts.Load() }
 
 // rebuild recomputes the record set from static entries plus, if enabled, the
 // hostnames auto-synced from Zoraxy's reverse proxy rules.
@@ -98,26 +113,14 @@ func (r *records) rebuild() {
 	defer r.mu.Unlock()
 
 	cfg := r.cfg.get()
-	rs := &recordSet{exact: map[string]net.IP{}}
+	b := newRecordBuilder()
 
-	add := func(host, ipStr string) {
-		ip := net.ParseIP(strings.TrimSpace(ipStr))
-		if ip == nil {
-			return
+	// Static records are added first so an explicit entry wins over the
+	// auto-synced address for the same hostname.
+	for i, rec := range cfg.StaticRecords {
+		if err := b.add(rec); err != nil {
+			fmt.Fprintf(logOut, "static record %d: %v\n", i+1, err)
 		}
-		host = normalizeDomain(host)
-		if host == "" {
-			return
-		}
-		if strings.HasPrefix(host, "*.") {
-			rs.wildcard = append(rs.wildcard, wildcardRecord{suffix: host[2:], ip: ip})
-			return
-		}
-		rs.exact[host] = ip
-	}
-
-	for _, rec := range cfg.StaticRecords {
-		add(rec.Host, rec.IP)
 	}
 
 	lanIP := strings.TrimSpace(cfg.ZoraxyLANIP)
@@ -153,8 +156,10 @@ func (r *records) rebuild() {
 					_, off := disabled[hn]
 					enabled := !off
 					discovered = append(discovered, syncedHost{Host: hn, Enabled: enabled})
-					if enabled {
-						add(hn, lanIP)
+					if enabled && !b.hasHost(hn) {
+						if err := b.addHost(hn, lanIP); err != nil {
+							fmt.Fprintf(logOut, "auto-sync %s: %v\n", hn, err)
+						}
 					}
 				}
 				sort.Slice(discovered, func(i, j int) bool { return discovered[i].Host < discovered[j].Host })
@@ -168,12 +173,13 @@ func (r *records) rebuild() {
 		}
 	}
 
+	rs := b.build()
 	r.set.Store(rs)
 	r.status.Store(status)
 	r.hosts.Store(&discovered)
-	r.count.Store(int64(len(rs.exact) + len(rs.wildcard)))
+	r.count.Store(int64(rs.count))
 	fmt.Fprintf(logOut, "records rebuilt: %d entries (auto-sync %d/%d hosts enabled)\n",
-		len(rs.exact)+len(rs.wildcard), status.SyncedHosts, status.DiscoveredHosts)
+		rs.count, status.SyncedHosts, status.DiscoveredHosts)
 }
 
 // startSync rebuilds immediately and then re-syncs on an interval so that new

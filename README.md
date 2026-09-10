@@ -20,13 +20,17 @@ to Zoraxy.
 - Split-horizon resolution over UDP and TCP
 - **Auto-sync**: internal records are pulled from Zoraxy's HTTP reverse proxy rules and resolved
   to a configurable Zoraxy LAN IP — no double bookkeeping
-- Static records (`hostname → IP`), including wildcards (`*.intern.example.com`)
+- Static **A**, **AAAA**, **PTR** and **SRV** records, including wildcards (`*.intern.example.com`)
+  for the address types
 - Forwards all other queries to configurable upstream resolvers (e.g. AdGuard)
 - In-memory response cache honoring record TTLs
-- Live query statistics (total, local, cached, forwarded, top clients)
+- Live query statistics (total, local, cached, forwarded, top clients, query types)
 
-Known internal hosts are answered authoritatively; a query for a known host with a mismatched
-type (e.g. AAAA for an IPv4-only record) returns NODATA rather than leaking to the upstream.
+Known internal names are answered authoritatively; a query for a known name with a type it does
+not have (e.g. AAAA for an IPv4-only record) returns NODATA rather than leaking to the upstream.
+SRV answers carry the target's address in the additional section when the target is itself a
+local name, and replies too large for the client's UDP buffer set TC so the client retries over
+TCP.
 
 ## Configuration
 
@@ -39,7 +43,32 @@ All settings are managed in the plugin UI (**Plugins → DNS Resolver**) and per
 | Upstreams | `1.1.1.1:53` | Upstream resolvers, tried in order — **set this to your AdGuard IP** |
 | Auto-sync | `on` | Pull internal hostnames from Zoraxy's reverse proxy rules |
 | Zoraxy LAN IP | auto | Address that auto-synced hosts resolve to. Leave empty to auto-detect the host's LAN IP (the plugin always runs on the Zoraxy host) |
-| Static Records | — | Manual `hostname → IP` entries, wildcards supported |
+| Static Records | — | Manual A, AAAA, PTR and SRV entries (see below) |
+
+### Static record syntax
+
+One record per line in the **Static Records** box. Blank lines and lines starting with `#`
+are ignored.
+
+```
+# name → address (A or AAAA is inferred from the address)
+nas.intern.example.com        192.168.1.20
+*.apps.intern.example.com     192.168.1.10
+dc.intern.example.com    AAAA fd00::20
+
+# reverse lookup: the owner may be an IP or an in-addr.arpa / ip6.arpa name
+192.168.1.20             PTR  nas.intern.example.com
+
+# service discovery: priority weight port target
+_ldap._tcp.intern.example.com SRV 0 5 389 dc.intern.example.com
+```
+
+The type keyword may be omitted for address records, so `hostname ip` from earlier versions
+keeps working. A record that cannot be parsed is rejected when you save, with the line number
+in the error message.
+
+A static record for a hostname that is also auto-synced wins: the manual address is used and
+the auto-synced one is skipped.
 
 ### Typical setup
 
@@ -77,4 +106,5 @@ or set a non-privileged port (e.g. `5300`) in the UI and redirect `53 → 5300` 
 
 ```bash
 go build -o zoraxy-dns-resolver .
+go test ./...
 ```

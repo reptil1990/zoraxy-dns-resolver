@@ -71,10 +71,20 @@ code { font-size: 0.95em; }
   </div>
 
   <div class="ui segment">
-    <h4>Top Clients</h4>
-    <table class="ui very basic compact table top-table"><tbody id="top-clients">
-      <tr><td>-</td></tr>
-    </tbody></table>
+    <div class="ui stackable two column grid">
+      <div class="column">
+        <h4>Top Clients</h4>
+        <table class="ui very basic compact table top-table"><tbody id="top-clients">
+          <tr><td>-</td></tr>
+        </tbody></table>
+      </div>
+      <div class="column">
+        <h4>Query Types</h4>
+        <table class="ui very basic compact table top-table"><tbody id="query-types">
+          <tr><td>-</td></tr>
+        </tbody></table>
+      </div>
+    </div>
   </div>
 
   <div class="ui segment">
@@ -108,8 +118,14 @@ code { font-size: 0.95em; }
         <input type="text" id="cfg-lanip" placeholder="auto-detect (host IP)">
       </div>
       <div class="field">
-        <label>Static Records (one per line, <code>hostname&nbsp;ip</code> or <code>hostname,ip</code>; wildcards like <code>*.intern.example.com</code> supported)</label>
-        <textarea id="cfg-records" rows="4" placeholder="nas.intern.example.com 192.168.1.20&#10;*.apps.intern.example.com 192.168.1.10"></textarea>
+        <label>Static Records (one per line)</label>
+        <p style="color:var(--text_color);opacity:0.6;font-size:.9em;margin:-.3em 0 .5em">
+          <code>name&nbsp;ip</code> or <code>name&nbsp;A|AAAA&nbsp;ip</code> &middot;
+          <code>ip&nbsp;PTR&nbsp;name</code> &middot;
+          <code>_service._proto.domain&nbsp;SRV&nbsp;priority&nbsp;weight&nbsp;port&nbsp;target</code>.
+          Wildcards like <code>*.intern.example.com</code> work for A and AAAA. Lines starting with <code>#</code> are ignored.
+        </p>
+        <textarea id="cfg-records" rows="6" placeholder="nas.intern.example.com 192.168.1.20&#10;*.apps.intern.example.com 192.168.1.10&#10;dc.intern.example.com AAAA fd00::20&#10;192.168.1.20 PTR nas.intern.example.com&#10;_ldap._tcp.intern.example.com SRV 0 5 389 dc.intern.example.com"></textarea>
       </div>
       <button class="ui primary button" type="button" id="save-btn">Save</button>
       <span id="save-status" style="margin-left:1em"></span>
@@ -126,15 +142,43 @@ code { font-size: 0.95em; }
   function postHeaders() {
     return { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() };
   }
+  // A record line is "name [TYPE] rdata...". Without a type keyword the
+  // second field is an IP address, which keeps older configs working.
+  function parseRecordLine(line) {
+    line = line.trim();
+    if (!line || line.charAt(0) === "#") return null;
+    var p = line.split(/[\s,]+/);
+    if (p.length < 2 || !p[0]) return null;
+    var f = function (i) { return p[i] === undefined ? "" : p[i]; };
+    var num = function (i) { var n = parseInt(p[i], 10); return isNaN(n) ? -1 : n; };
+    switch (f(1).toUpperCase()) {
+      case "A":
+      case "AAAA":
+        return { type: f(1).toUpperCase(), host: p[0], ip: f(2) };
+      case "PTR":
+        return { type: "PTR", host: p[0], target: f(2) };
+      case "SRV":
+        return {
+          type: "SRV", host: p[0],
+          priority: num(2), weight: num(3), port: num(4), target: f(5)
+        };
+      default:
+        return { host: p[0], ip: p[1] };
+    }
+  }
   function parseRecords(v) {
-    return v.split("\n").map(function (line) {
-      var parts = line.trim().split(/[\s,]+/);
-      if (parts.length >= 2 && parts[0]) return { host: parts[0], ip: parts[1] };
-      return null;
-    }).filter(Boolean);
+    return v.split("\n").map(parseRecordLine).filter(Boolean);
   }
   function recordsToText(a) {
-    return (a || []).map(function (r) { return r.host + " " + r.ip; }).join("\n");
+    return (a || []).map(function (r) {
+      switch ((r.type || "").toUpperCase()) {
+        case "PTR": return r.host + " PTR " + (r.target || "");
+        case "SRV": return [r.host, "SRV", r.priority | 0, r.weight | 0, r.port | 0, r.target || ""].join(" ");
+        case "A":
+        case "AAAA": return r.host + " " + r.type.toUpperCase() + " " + (r.ip || "");
+        default: return r.host + " " + (r.ip || "");
+      }
+    }).join("\n");
   }
   function lines(v) { return v.split("\n").map(function (s) { return s.trim(); }).filter(Boolean); }
   function toText(a) { return (a || []).join("\n"); }
@@ -169,6 +213,7 @@ code { font-size: 0.95em; }
       document.getElementById("stat-cached").textContent = s.cached;
       document.getElementById("stat-forwarded").textContent = s.forwarded;
       renderTop("top-clients", s.top_clients);
+      renderTop("query-types", s.query_types);
     }).catch(function () {
       var box = document.getElementById("status-box");
       box.className = "ui red message";
@@ -233,12 +278,16 @@ code { font-size: 0.95em; }
       method: "POST",
       headers: postHeaders(),
       body: JSON.stringify(body)
-    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (res) {
-        if (!res.ok) { status.textContent = "Error: " + (res.d.error || "save failed"); return; }
-        status.textContent = res.d.dns_error ? ("Saved, but DNS bind failed: " + res.d.dns_error) : "Saved.";
-        refreshStats();
-      }).catch(function () { status.textContent = "Request failed."; });
+    }).then(function (r) {
+      // Rejected settings come back as a plain-text reason, not JSON.
+      return r.text().then(function (t) { return { ok: r.ok, text: t }; });
+    }).then(function (res) {
+      if (!res.ok) { status.textContent = "Error: " + (res.text.trim() || "save failed"); return; }
+      var d = {};
+      try { d = JSON.parse(res.text); } catch (e) {}
+      status.textContent = d.dns_error ? ("Saved, but DNS bind failed: " + d.dns_error) : "Saved.";
+      refreshStats();
+    }).catch(function () { status.textContent = "Request failed."; });
   });
 
   loadConfig();

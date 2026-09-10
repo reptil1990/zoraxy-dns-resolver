@@ -33,8 +33,8 @@ func main() {
 		URL:           "https://github.com/reptil1990/zoraxy-dns-resolver",
 		Type:          plugin.PluginType_Utilities,
 		VersionMajor:  0,
-		VersionMinor:  3,
-		VersionPatch:  7,
+		VersionMinor:  4,
+		VersionPatch:  0,
 		UIPath:        UI_PATH,
 		PermittedAPIEndpoints: []plugin.PermittedAPIEndpoint{
 			{
@@ -103,6 +103,10 @@ func handleConfig(store *configStore, mgr *dnsManager, recs *records) http.Handl
 			}
 			if incoming.DNSPort < 1 || incoming.DNSPort > 65535 {
 				http.Error(w, "dns_port out of range", http.StatusBadRequest)
+				return
+			}
+			if err := validateRecords(incoming.StaticRecords); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 
