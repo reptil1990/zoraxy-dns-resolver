@@ -7,10 +7,22 @@ import (
 	"sync"
 )
 
-// Record is a static internal DNS entry mapping a hostname to an IP.
+// Record is a static internal DNS entry. Type selects the record kind:
+//
+//   - "" (or "A"/"AAAA"): Host resolves to IP; wildcards like *.example.com
+//     answer any name below them that has no closer record of its own
+//     (the RFC 4592 closest-encloser rule, as in BIND)
+//   - "PTR": Host is an IP address (or reverse name) that points to Target
+//   - "SRV": Host is a service name such as _ldap._tcp.example.com with the
+//     usual priority/weight/port/target data
 type Record struct {
-	Host string `json:"host"`
-	IP   string `json:"ip"`
+	Type     string `json:"type,omitempty"`
+	Host     string `json:"host"`
+	IP       string `json:"ip,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Priority int    `json:"priority,omitempty"`
+	Weight   int    `json:"weight,omitempty"`
+	Port     int    `json:"port,omitempty"`
 }
 
 // Config holds the persisted plugin settings. It is stored as config.json
